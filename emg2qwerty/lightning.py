@@ -22,6 +22,7 @@ from emg2qwerty.charset import charset
 from emg2qwerty.data import LabelData, WindowedEMGDataset
 from emg2qwerty.metrics import CharacterErrorRates
 from emg2qwerty.modules import (
+    RNNEncoder,
     MultiBandRotationInvariantMLP,
     SpectrogramNorm,
     TDSConvEncoder,
@@ -268,4 +269,56 @@ class TDSConvCTCModule(pl.LightningModule):
             self.parameters(),
             optimizer_config=self.hparams.optimizer,
             lr_scheduler_config=self.hparams.lr_scheduler,
+        )
+
+class RNNCTCModule(TDSConvCTCModule): # Keeping most functions of TDSConvCTC but replacing Conv with RNN
+    def __init__(
+        self,
+        in_features: int,
+        mlp_features: Sequence[int],
+        num_features: int,
+        rnn_type: str,
+        num_layers: int,
+        dropout: float,
+        normalize: bool,
+        decoder: DictConfig,
+    ) -> None:
+        # Skip TDSConvCTCModule.__init__ so we don't allocate TDSConvEncoder,
+        # while still initializing pl.LightningModule properly.
+        super(TDSConvCTCModule, self).__init__()
+        self.save_hyperparameters()
+
+        self.encoder = nn.Sequential(
+            SpectrogramNorm(channels=in_features),
+            MultiBandRotationInvariantMLP(
+                in_features=in_features,
+                mlp_features=mlp_features,
+                num_bands=self.NUM_BANDS,
+            ),
+            nn.Flatten(start_dim=2),
+            RNNEncoder(
+                num_features=num_features,
+                rnn_type=rnn_type,
+                num_layers=num_layers,
+                dropout=dropout,
+                normalize=normalize,
+            ),
+            # (T, N, num_classes)
+            nn.Linear(num_features, charset().num_classes),
+            nn.LogSoftmax(dim=-1),
+        )
+
+        # Criterion
+        self.ctc_loss = nn.CTCLoss(blank=charset().null_class)
+
+        # Decoder
+        self.decoder = instantiate(decoder)
+
+        # Metrics
+        metrics = MetricCollection([CharacterErrorRates()])
+        self.metrics = nn.ModuleDict(
+            {
+                f"{phase}_metrics": metrics.clone(prefix=f"{phase}/")
+                for phase in ["train", "val", "test"]
+            }
         )

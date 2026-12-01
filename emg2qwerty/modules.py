@@ -278,3 +278,49 @@ class TDSConvEncoder(nn.Module):
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         return self.tds_conv_blocks(inputs)  # (T, N, num_features)
+
+class RNNEncoder(nn.Module):
+    """LSTM or GRU encoder matching TDSConvEncoder's (T, N, num_features) interface.
+    Args:
+        rnn_type (RNNType): determines whether encoder uses LSTM or GRU modules 
+        num_layers (int): Number of recurrent layers. Use >1 for stacked lstm.  
+        num_features (int): ``num_features`` for an input of shape
+            (T, N, num_features).
+        dropout (float): "If non-zero, introduces a Dropout layer 
+            on the outputs of each GRU layer with dropout probability equal to dropout." 
+            - https://docs.pytorch.org/docs/2.15/generated/torch.nn.GRU.html
+        normalize (bool): If true, "implements the operation as described 
+            in the paper Layer Normalization" to each output. 
+    """
+
+    def __init__(
+        self,
+        num_features: int,
+        rnn_type: str,
+        num_layers: int,
+        dropout: float,
+        normalize: bool
+    ) -> None:
+        super().__init__()
+        rnn_module = nn.LSTM if rnn_type.lower() == "lstm" else nn.GRU
+        self.layers = nn.ModuleList([])
+        self.norms = nn.ModuleList([])
+
+        for _ in range(num_layers):
+            self.layers.append(
+                rnn_module(
+                    input_size=num_features,
+                    hidden_size=num_features,
+                    num_layers=1,
+                    bidirectional=False,  # Strict zero-lookahead causal inference
+                ))
+            self.norms.append(nn.LayerNorm(num_features) if normalize else nn.Identity())
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        x = inputs
+        for rnn_module, norm_module in zip(self.layers, self.norms):
+            rnn_out, _ = rnn_module(x)
+            norm_out = norm_module(rnn_out)
+            x = self.dropout(norm_out)
+        return x  # (T, N, num_features)
