@@ -8,7 +8,6 @@ module:
   num_layers: 1
   dropout: 0.2
   normalize: true
-  decoder: ...
 
 datamodule:
   _target_: emg2qwerty.lightning.WindowedEMGDataModule
