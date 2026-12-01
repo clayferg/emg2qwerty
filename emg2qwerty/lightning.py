@@ -22,6 +22,7 @@ from emg2qwerty.charset import charset
 from emg2qwerty.data import LabelData, WindowedEMGDataset
 from emg2qwerty.metrics import CharacterErrorRates
 from emg2qwerty.modules import (
+    RNNEncoder,
     MultiBandRotationInvariantMLP,
     SpectrogramNorm,
     TDSConvEncoder,
@@ -269,3 +270,52 @@ class TDSConvCTCModule(pl.LightningModule):
             optimizer_config=self.hparams.optimizer,
             lr_scheduler_config=self.hparams.lr_scheduler,
         )
+
+class RNNCTCModule(TDSConvCTCModule): # Keeping most functions of TDSConvCTC but replacing Conv with RNN
+    def __init__(self, in_features, mlp_features, num_features, rnn_type,
+             num_layers, dropout, normalize,
+             optimizer: DictConfig, lr_scheduler: DictConfig, decoder: DictConfig):
+        super(TDSConvCTCModule, self).__init__()
+        self.save_hyperparameters()
+        self.model = nn.Sequential(
+            SpectrogramNorm(channels=self.NUM_BANDS * self.ELECTRODE_CHANNELS),
+            MultiBandRotationInvariantMLP(
+                in_features=in_features,
+                mlp_features=mlp_features,
+                num_bands=self.NUM_BANDS,
+            ),
+            nn.Flatten(start_dim=2),
+            RNNEncoder(
+                num_features=num_features,
+                rnn_type=rnn_type,
+                num_layers=num_layers,
+                dropout=dropout,
+                normalize=normalize,
+            ),
+            # (T, N, num_classes)
+            nn.Linear(num_features, charset().num_classes),
+            nn.LogSoftmax(dim=-1),
+        )
+
+        # Criterion
+        self.ctc_loss = nn.CTCLoss(blank=charset().null_class)
+
+        # Decoder
+        self.decoder = instantiate(decoder)
+
+        # Metrics
+        metrics = MetricCollection([CharacterErrorRates()])
+        self.metrics = nn.ModuleDict(
+            {
+                f"{phase}_metrics": metrics.clone(prefix=f"{phase}/")
+                for phase in ["train", "val", "test"]
+            }
+        )
+
+    # Match TDSConvEncoder's temporal shrinkage so CTC lengths line up with targets.
+    # 4 TDS blocks * (kernel_width - 1) = 4 * 31 = 124 in the baseline config.
+    CONTEXT_FRAMES = 124
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        emissions = self.model(inputs)          # (T, N, num_classes)
+        return emissions[self.CONTEXT_FRAMES:]  # (T - 124, N, num_classes)
