@@ -26,6 +26,9 @@ from emg2qwerty.modules import (
     MultiBandRotationInvariantMLP,
     SpectrogramNorm,
     TDSConvEncoder,
+    Wav2Vec2PositionalConvEmbedding,
+    TransformerEncoder,
+    Wav2Vec2EncoderInput,
 )
 from emg2qwerty.transforms import Transform
 
@@ -319,3 +322,88 @@ class RNNCTCModule(TDSConvCTCModule): # Keeping most functions of TDSConvCTC but
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         emissions = self.model(inputs)          # (T, N, num_classes)
         return emissions[self.CONTEXT_FRAMES:]  # (T - 124, N, num_classes)
+    
+class Wav2VevBasedArchCTCModule(TDSConvCTCModule):
+    def __init__(
+        self,
+        in_features: int,
+        mlp_features: Sequence[int],
+        block_channels: Sequence[int],
+        kernel_width: int,
+        optimizer: DictConfig,
+        lr_scheduler: DictConfig,
+        decoder: DictConfig,
+        dropout: float = 0.0,
+        chunk_frames: int = 625,
+    ) -> None:
+        super(TDSConvCTCModule, self).__init__()
+        self.save_hyperparameters()
+
+        # TDS receptive field minus one: each block trims (kernel_width - 1) frames
+        self.context_frames = len(block_channels) * (kernel_width - 1)  # 124
+        self.chunk_frames = chunk_frames
+
+        num_features = self.NUM_BANDS * mlp_features[-1]
+
+        # Model
+        # inputs: (T, N, bands=2, electrode_channels=16, freq)
+        self.model = nn.Sequential(
+            # (T, N, bands=2, C=16, freq)
+            SpectrogramNorm(channels=self.NUM_BANDS * self.ELECTRODE_CHANNELS),
+            # (T, N, bands=2, mlp_features[-1])
+            MultiBandRotationInvariantMLP(
+                in_features=in_features,
+                mlp_features=mlp_features,
+                num_bands=self.NUM_BANDS,
+            ),
+            # (T, N, num_features)
+            nn.Flatten(start_dim=2),
+            TDSConvEncoder(
+                num_features=num_features,
+                block_channels=block_channels,
+                kernel_width=kernel_width,
+            ),
+            # (T, N, num_features)
+            Wav2Vec2EncoderInput(num_features=num_features, dropout=dropout),
+            # (T, N, num_features)
+            TransformerEncoder( # copying Wav2Vec base model
+                num_layers=12, 
+                num_features=num_features,
+                num_heads=8,
+                dropout=dropout
+                ),
+            # (T, N, num_classes)
+            nn.Linear(num_features, charset().num_classes),
+            nn.LogSoftmax(dim=-1),
+        )
+
+        # Criterion
+        self.ctc_loss = nn.CTCLoss(blank=charset().null_class)
+
+        # Decoder
+        self.decoder = instantiate(decoder)
+
+        # Metrics
+        metrics = MetricCollection([CharacterErrorRates()])
+        self.metrics = nn.ModuleDict(
+            {
+                f"{phase}_metrics": metrics.clone(prefix=f"{phase}/")
+                for phase in ["train", "val", "test"]
+            }
+        )
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        # inputs: (T, N, bands, C, freq)
+        T = inputs.shape[0]
+        if self.training or T <= self.chunk_frames:
+            return self.model(inputs)
+
+        # Eval on long inputs (e.g. full-session test): run chunks of the length
+        # seen in training. Chunks overlap by `context_frames` input frames, so
+        # their outputs tile the full output exactly with no gaps or repeats.
+        stride = self.chunk_frames - self.context_frames
+        outputs = []
+        for start in range(0, T - self.context_frames, stride):
+            chunk = inputs[start : start + self.chunk_frames]
+            outputs.append(self.model(chunk))
+        return torch.cat(outputs, dim=0)  # (T - context_frames, N, num_classes)
