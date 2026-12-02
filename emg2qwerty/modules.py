@@ -324,3 +324,115 @@ class RNNEncoder(nn.Module):
             norm_out = norm_module(rnn_out)
             x = self.dropout(norm_out)
         return x  # (T, N, num_features)
+
+
+class Wav2Vec2SamePadLayer(nn.Module):
+    """Copied implementation from
+    https://github.com/huggingface/transformers/blob/main/src/transformers/models/wav2vec2/modeling_wav2vec2.py
+    """
+    def __init__(self, num_conv_pos_embeddings):
+        super().__init__()
+        self.num_pad_remove = 1 if num_conv_pos_embeddings % 2 == 0 else 0
+
+    def forward(self, hidden_states):
+        if self.num_pad_remove > 0:
+            hidden_states = hidden_states[:, :, : -self.num_pad_remove]
+        return hidden_states
+
+class Wav2Vec2PositionalConvEmbedding(nn.Module):
+    """Based on implementation from
+    https://github.com/huggingface/transformers/blob/main/src/transformers/models/wav2vec2/modeling_wav2vec2.py
+    """
+    def __init__(
+        self, 
+        num_features: int,
+        ):
+        super().__init__()
+        # "The convolutional layer modeling relative positional embeddings has kernel size 128 and 16 groups." - wav2vec
+        kernel_size = 128
+        groups = 16
+        
+        self.conv = nn.Conv1d(
+            in_channels=num_features,
+            out_channels=num_features,
+            kernel_size=kernel_size, 
+            padding= kernel_size // 2,
+            groups=groups,
+        )
+
+        weight_norm = nn.utils.weight_norm
+        if hasattr(nn.utils.parametrizations, "weight_norm"):
+            weight_norm = nn.utils.parametrizations.weight_norm
+
+        self.conv = weight_norm(self.conv, name="weight", dim=2)
+
+        self.padding = Wav2Vec2SamePadLayer(kernel_size)
+        self.activation = nn.GELU()
+    
+    def forward(self, hidden_states):
+        # (T, B, C) -> (B, C, T)
+        hidden_states = hidden_states.permute(1, 2, 0)
+
+        hidden_states = self.conv(hidden_states)
+        hidden_states = self.padding(hidden_states)
+        hidden_states = self.activation(hidden_states)
+        
+        # (B, C, T) -> (T, B, C)
+        hidden_states = hidden_states.permute(2, 0, 1)
+        return hidden_states
+
+    
+
+class TransformerEncoder(nn.Module):
+    """Transformer encoder following https://huggingface.co/learn/audio-course/en/chapter3/ctc.
+    Args:
+        num_layers (int): the number of sub-encoder-layers in the encoder (required). 
+        num_features (int): ``num_features`` for an input of shape (T, N, num_features).
+        num_heads (int) - the number of heads in the multiheadattention models (required).
+        dropout (float) - the dropout value (default=0.1).
+    """
+
+    def __init__(
+        self,
+        num_layers: int,
+        num_features: int,
+        num_heads: int,
+        dropout: float,
+    ) -> None:
+        super().__init__()
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=num_features, nhead=num_heads, dropout=dropout, dim_feedforward=3072, activation="gelu"
+        )
+        self.transformer_encoder_module = nn.TransformerEncoder(encoder_layer, num_layers)
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        return self.transformer_encoder_module(inputs)
+
+class Wav2Vec2EncoderInput(nn.Module):
+    """Mirrors the input stage of Wav2Vec2Encoder.forward in
+    https://github.com/huggingface/transformers/blob/main/src/transformers/models/wav2vec2/modeling_wav2vec2.py
+    i.e. position_embeddings = pos_conv_embed(x); x = x + position_embeddings;
+    x = layer_norm(x); x = dropout(x).
+
+    Args:
+        num_features (int): ``num_features`` for an input of shape (T, N, num_features).
+        dropout (float): hidden dropout applied after the layer norm.
+        layer_norm_eps (float): eps for the LayerNorm (HF default 1e-5).
+    """
+
+    def __init__(
+        self,
+        num_features: int,
+        dropout: float = 0.0,
+        layer_norm_eps: float = 1e-5,
+    ) -> None:
+        super().__init__()
+        self.pos_conv_embed = Wav2Vec2PositionalConvEmbedding(num_features=num_features)
+        self.layer_norm = nn.LayerNorm(num_features, eps=layer_norm_eps)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        position_embeddings = self.pos_conv_embed(inputs)  # (T, N, num_features)
+        x = inputs + position_embeddings
+        x = self.layer_norm(x)
+        return self.dropout(x)  # (T, N, num_features)
