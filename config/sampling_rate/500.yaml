@@ -1,0 +1,12 @@
+# @package _global_
+fs_out: 500
+
+logspec:
+  n_fft: 16 # 16 samples * 1/500 samples/sec = 32ms window
+  hop_length: 4  # Downsamples from 500Hz to 125Hz
+
+specaug:
+  freq_mask_param: 1 # masks 1 / 9 distinct bins (approx equal to original 4/33)
+
+module:
+  in_features: 144  # freq * channels = (n_fft // 2 + 1) * 16
