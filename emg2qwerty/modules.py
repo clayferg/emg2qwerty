@@ -8,6 +8,7 @@ from collections.abc import Sequence
 
 import torch
 from torch import nn
+from transformers import Mamba2Config, Mamba2Model
 
 
 class SpectrogramNorm(nn.Module):
@@ -436,3 +437,34 @@ class Wav2Vec2EncoderInput(nn.Module):
         x = inputs + position_embeddings
         x = self.layer_norm(x)
         return self.dropout(x)  # (T, N, num_features)
+    
+class Mamba2Encoder(nn.Module):
+    def __init__(self, num_features, num_layers=4):
+        super().__init__()
+
+        config = Mamba2Config(
+            vocab_size=1, # ignore token embedding table
+            hidden_size=num_features,
+            num_hidden_layers=num_layers,
+            state_size=64,
+            expand=2,
+            head_dim=64,
+            num_heads=(2 * num_features) // 64,
+            n_groups=1,
+            chunk_size=32,          # default 256; naive path memory scales with this
+            use_cache=False,
+        )
+
+        self.model = Mamba2Model(config)
+
+    def forward(self, x):
+        # T, B, C -> B, T, C
+        x = x.transpose(0, 1)
+
+        x = self.model(
+            inputs_embeds=x,
+            use_cache=False,
+        ).last_hidden_state
+
+        # B, T, C -> T, B, C
+        return x.transpose(0, 1)
