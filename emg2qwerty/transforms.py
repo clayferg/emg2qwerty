@@ -243,3 +243,30 @@ class SpecAugment:
 
         # (..., C, freq, T) -> (T, ..., C, freq)
         return x.movedim(-1, 0)
+
+@dataclass
+class Decimator:
+    """use torchaudio.functional.resample to downsample the sEMG signals
+    
+    Args:
+        fs_out (int): Target sampling rate in Hz (default: 2000).
+        time_dim (int): Time dimension index (default: 0).
+    """
+    # sEMG is sampled at 2kHz
+    fs_out: int = 2000 # leaving fs_out at 2kHz is a noop
+    time_dim: int = 0
+
+    def __post_init__(self) -> None:
+        assert(2000 >= self.fs_out)
+        if self.fs_out != 2000:
+            self._resampler = torchaudio.transforms.Resample(2000, self.fs_out)
+        else:
+            self._resampler = None
+        
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        if self._resampler is None:
+            return tensor
+
+        x = tensor.movedim(self.time_dim, -1) # resample expects "input signal of dimension (…, time)"
+        return self._resampler(x).movedim(-1, self.time_dim)

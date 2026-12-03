@@ -1,4 +1,6 @@
 # @package _global_
+fs_out: 2000
+
 to_tensor:
   _target_: emg2qwerty.transforms.ToTensor
   fields: [emg_left, emg_right]
@@ -13,9 +15,14 @@ temporal_jitter:
   _target_: emg2qwerty.transforms.TemporalAlignmentJitter
   max_offset: 120  # Max 60ms jitter for 2kHz EMG
 
+decimator:
+  _target_: emg2qwerty.transforms.Decimator
+  fs_out: ${fs_out}
+  time_dim: 0 # Tin × N × B × C
+
 logspec:
   _target_: emg2qwerty.transforms.LogSpectrogram
-  n_fft: 64
+  n_fft: 64 # 64 samples * 1/2000 samples/sec = 32ms window
   hop_length: 16  # Downsamples from 2kHz to 125Hz
 
 specaug:
@@ -23,18 +30,20 @@ specaug:
   n_time_masks: 3
   time_mask_param: 25  # Max 200ms per time mask for 125Hz spectrogram
   n_freq_masks: 2
-  freq_mask_param: 4
+  freq_mask_param: 4 # masks 4 / 33 distinct bins
 
 transforms:
   train:
     - ${to_tensor}
     - ${band_rotation}
     - ${temporal_jitter}
+    - ${decimator}
     - ${logspec}
     - ${specaug}
 
   val:
     - ${to_tensor}
+    - ${decimator}
     - ${logspec}
 
   test: ${transforms.val}
