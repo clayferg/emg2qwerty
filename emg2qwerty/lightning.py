@@ -367,10 +367,10 @@ class Wav2VevBasedArchCTCModule(TDSConvCTCModule):
             # (T, N, num_features)
             Wav2Vec2EncoderInput(num_features=num_features, dropout=dropout),
             # (T, N, num_features)
-            TransformerEncoder( # copying Wav2Vec base model
-                num_layers=12, 
+            TransformerEncoder(
+                num_layers=4, 
                 num_features=num_features,
-                num_heads=8,
+                num_heads=16,
                 dropout=dropout
                 ),
             # (T, N, num_classes)
