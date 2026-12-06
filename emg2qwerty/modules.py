@@ -382,8 +382,6 @@ class Wav2Vec2PositionalConvEmbedding(nn.Module):
         hidden_states = hidden_states.permute(2, 0, 1)
         return hidden_states
 
-    
-
 class TransformerEncoder(nn.Module):
     """Transformer encoder following https://huggingface.co/learn/audio-course/en/chapter3/ctc.
     Args:

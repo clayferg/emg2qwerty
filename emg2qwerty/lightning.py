@@ -275,7 +275,7 @@ class TDSConvCTCModule(pl.LightningModule):
             lr_scheduler_config=self.hparams.lr_scheduler,
         )
 
-class RNNCTCModule(TDSConvCTCModule): # Keeping most functions of TDSConvCTC but replacing Conv with RNN
+class RNNCTCModule(TDSConvCTCModule):
     def __init__(self, in_features, mlp_features, num_features, rnn_type,
              num_layers, dropout, normalize,
              optimizer: DictConfig, lr_scheduler: DictConfig, decoder: DictConfig):
@@ -346,7 +346,6 @@ class Wav2VevBasedArchCTCModule(TDSConvCTCModule):
 
         num_features = self.NUM_BANDS * mlp_features[-1]
 
-        # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
         self.model = nn.Sequential(
             # (T, N, bands=2, C=16, freq)
@@ -425,7 +424,6 @@ class MambaCTCModule(TDSConvCTCModule):
 
         num_features = self.NUM_BANDS * mlp_features[-1]
 
-        # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
         self.model = nn.Sequential(
             # (T, N, bands=2, C=16, freq)
